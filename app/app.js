@@ -1,4 +1,4 @@
-// Зеркало stage-2/context.md — чтобы каркас открывался без сборки и сервера.
+// Локальный справочник позволяет открывать приложение без сборки и сервера.
 const CONTEXT = {
   title: 'Мои подборки',
   categories: {
@@ -6,30 +6,32 @@ const CONTEXT = {
     'Обувь': ['Название', 'Бренд', 'Цена'],
     'Аксессуары': ['Название', 'Бренд', 'Цена'],
     'Косметика': ['Название', 'Бренд', 'Цена'],
-    'Книги': ['Название', 'Автор', 'Цена'],
-    'Фильмы': ['Название', 'Год выпуска'],
+    'Книги': ['Название', 'Автор', 'Цена', 'Где купить'],
+    'Фильмы': ['Название', 'Год выпуска', 'Где посмотреть'],
     'Места': ['Название', 'Город', 'Адрес']
   },
   texts: {
+    benefit: 'Скриншоты автоматически распределяются по коллекциям, чтобы потом быстро найти нужное.',
     add: 'Добавить скриншот',
     analyzing: 'Анализируем изображение…',
     check: 'Проверьте данные',
     changeCategory: 'Изменить категорию',
     save: 'Сохранить находку',
-    emptyCommon: 'Здесь пока пусто',
     recognitionFailed: 'Не удалось распознать изображение',
     firstHint: 'Добавь первый скриншот',
     emptyCategory: 'Здесь пока нет находок'
   }
 };
 
-const STORAGE_KEY = 'ff_challenge_findings_v1';
+const LEGACY_STORAGE_KEY = 'ff_challenge_findings_v1';
 const CATEGORY_NAMES = Object.keys(CONTEXT.categories);
+const storedFindings = new Map();
+let detailImageUrl;
 
 const state = {
   screen: 'home',
   category: null,
-  pending: null,      // { image, category, fields, analyzing }
+  pending: null,
   selectedId: null
 };
 
@@ -45,17 +47,18 @@ function toast(message) {
   toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3000);
 }
 
-function loadFindings() {
+function loadLegacyFindings() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const items = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY));
+    return Array.isArray(items) ? items : [];
   } catch (err) {
     return [];
   }
 }
 
-function saveFindings(items) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+function loadFindings() {
+  return [...loadLegacyFindings(), ...storedFindings.values()]
+    .sort((first, second) => first.createdAt.localeCompare(second.createdAt));
 }
 
 function escapeHtml(value) {
@@ -86,6 +89,34 @@ function downscale(file) {
   });
 }
 
+async function screenshotId(file) {
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return `image:${hex}`;
+}
+
+async function findExistingScreenshot(id, original) {
+  const current = await readStoredFinding(id);
+  if (current) return current;
+  await initialFindings;
+  for (const item of storedFindings.values()) {
+    // Older entries with a stored original used random record IDs.
+    if (!item.id.startsWith('image:') && item.original?.size === original.size &&
+        await screenshotId(item.original) === id) return item;
+  }
+  return null;
+}
+
+function openExistingScreenshot(item) {
+  storedFindings.set(item.id, item);
+  state.pending = null;
+  state.selectedId = item.id;
+  state.category = item.category;
+  state.screen = 'detail';
+  render();
+  toast('Этот скриншот уже сохранён');
+}
+
 function metaLine(item) {
   const fields = CONTEXT.categories[item.category] || [];
   const interesting = fields.filter(f => f !== 'Название' && item.fields[f]);
@@ -97,10 +128,6 @@ function renderHome() {
   const counts = {};
   CATEGORY_NAMES.forEach(name => { counts[name] = 0; });
   items.forEach(item => { if (counts[item.category] !== undefined) counts[item.category] += 1; });
-
-  const hint = items.length === 0
-    ? `${CONTEXT.texts.emptyCommon}. ${CONTEXT.texts.firstHint}.`
-    : `${items.length} сохранённых находок.`;
 
   const ratios = ['3 / 4', '1 / 1', '2 / 3', '4 / 5', '3 / 5', '5 / 6', '1 / 1'];
   const offsets = [0, 26, 8, 34, 0, 18, 10];
@@ -123,26 +150,34 @@ function renderHome() {
       </span>
       <h1>${CONTEXT.title}</h1>
     </div>
-    <p class="hint">${hint}</p>
+    <p class="benefit">${CONTEXT.texts.benefit}</p>
+    ${items.length === 0 ? `<p class="hint">${CONTEXT.texts.firstHint}.</p>` : ''}
     <div class="masonry">${covers}</div>
-    <button class="fab" data-action="add" aria-label="${CONTEXT.texts.add}" title="${CONTEXT.texts.add}">+</button>`;
+    ${renderAddButton()}`;
+}
+
+function renderAddButton() {
+  return `<button class="fab" data-action="add">
+    <span class="fab-icon" aria-hidden="true">+</span>
+    ${CONTEXT.texts.add}
+  </button>`;
 }
 
 function renderCheck() {
   const p = state.pending;
   const fields = CONTEXT.categories[p.category] || [];
   const chips = CATEGORY_NAMES.map(name =>
-    `<button class="chip ${name === p.category ? 'active' : ''}" data-action="pick-category" data-category="${escapeHtml(name)}">${escapeHtml(name)}</button>`
+    `<button class="chip ${name === p.category ? 'active' : ''}" data-action="pick-category" data-category="${escapeHtml(name)}" ${p.analyzing ? 'disabled' : ''}>${escapeHtml(name)}</button>`
   ).join('');
 
   const status = p.analyzing
-    ? `<p class="hint">${CONTEXT.texts.analyzing}</p>`
-    : `<div class="error">${CONTEXT.texts.recognitionFailed}. Категорию и сведения можно выбрать и заполнить вручную.</div>
-       <div class="notice">Заглушка каркаса: автоматическое определение категории и извлечение цены/адреса пока не подключены.</div>`;
+    ? `<p class="hint" role="status">${CONTEXT.texts.analyzing}</p>
+       <button class="pill-btn" data-action="manual">Заполнить вручную</button>`
+    : recognitionStatus(p);
 
   const fieldInputs = fields.map(field => `
     <label class="label" for="field-${escapeHtml(field)}">${escapeHtml(field)}</label>
-    <input id="field-${escapeHtml(field)}" type="text" data-field="${escapeHtml(field)}" value="${escapeHtml(p.fields[field] || '')}" placeholder="пусто, если нет на скриншоте">`
+    <input id="field-${escapeHtml(field)}" type="text" data-field="${escapeHtml(field)}" value="${escapeHtml(p.fields[field] || '')}">`
   ).join('');
 
   app.innerHTML = `
@@ -150,13 +185,85 @@ function renderCheck() {
       <button class="round-btn" data-action="home" aria-label="Назад">←</button>
       <h2>${CONTEXT.texts.check}</h2>
     </div>
-    <img class="preview ${p.analyzing ? 'analyzing' : ''}" src="${p.image}" alt="Выбранный скриншот">
-    ${status}
-    <span class="label">${CONTEXT.texts.changeCategory}</span>
-    <div class="chips">${chips}</div>
-    ${fieldInputs}
-    <button class="save-btn" data-action="save" ${p.analyzing ? 'disabled' : ''}>${CONTEXT.texts.save}</button>
-    <div class="actions"><button class="pill-btn" data-action="home">Отмена</button></div>`;
+    <div class="finding-layout">
+      <img class="preview ${p.analyzing ? 'analyzing' : ''}" src="${p.image}" alt="Выбранный скриншот">
+      <div>
+        ${status}
+        <span class="label">${CONTEXT.texts.changeCategory}</span>
+        <div class="chips">${chips}</div>
+        ${fieldInputs}
+        <div class="lookup-panel">${lookupPanel(p, p.fields)}</div>
+        <button class="save-btn" data-action="save" ${p.analyzing || !p.category || p.saving ? 'disabled' : ''}>${CONTEXT.texts.save}</button>
+        <div class="actions"><button class="pill-btn" data-action="home">Отмена</button></div>
+      </div>
+    </div>`;
+}
+
+function recognitionStatus(pending) {
+  if (pending.suggestedCategory) {
+    return `<p class="hint" role="status">Предложенная категория: ${escapeHtml(pending.suggestedCategory)}</p>`;
+  }
+  if (pending.ocr.text) {
+    return '<p class="hint" role="status">Выберите категорию для распознанного текста.</p>';
+  }
+  return `<p class="hint" role="status">${CONTEXT.texts.recognitionFailed}. Категорию и сведения можно выбрать и заполнить вручную.</p>`;
+}
+
+function lookupLink(label, url) {
+  const safe = httpsLink(url);
+  return safe ? `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>` : '';
+}
+
+function lookupSource(source) {
+  const credit = source.creditUrl ? ` · ${lookupLink(source.credit, source.creditUrl)}` : '';
+  return `<p class="hint">Из интернета${source.country ? ` (${escapeHtml(source.country)})` : ''} · ${lookupLink(source.label, source.url)}${credit}</p>`;
+}
+
+function lookupPanel(pending, fields) {
+  const target = LOOKUP_FIELDS[pending.category];
+  if (!target || !fields['Название']) return '';
+  if (pending.lookup?.result) return lookupSource(pending.lookup.result);
+  if (fields[target]) return '';
+  if (pending.lookup?.loading) return '<p class="hint" role="status">Ищем в интернете…</p>';
+  const status = pending.lookup?.message;
+  const search = lookupLink('Открыть поиск', lookupSearchLink(pending.category, fields));
+  return status
+    ? `<p class="hint" role="status">${escapeHtml(status)} ${search}</p>`
+    : `<button class="pill-btn" data-action="lookup">${escapeHtml(`Найти в интернете: ${LOOKUP_HINTS[pending.category]}`)}</button>`;
+}
+
+function refreshLookupPanel(pending) {
+  const panel = app.querySelector('.lookup-panel');
+  if (panel) panel.innerHTML = lookupPanel(pending, collectFields());
+}
+
+async function findOnline() {
+  const pending = state.pending;
+  if (!pending || pending.analyzing || pending.saving || pending.lookup?.loading) return;
+  const fields = collectFields();
+  const category = pending.category;
+  const target = LOOKUP_FIELDS[category];
+  if (!target || !fields['Название'] || fields[target]) return;
+  const request = {key: lookupKey(category, fields), loading: true};
+  pending.lookup = request;
+  refreshLookupPanel(pending);
+  try {
+    const result = await lookupFinding(category, fields);
+    if (state.pending !== pending || pending.lookup !== request) return;
+    if (result?.value) {
+      request.result = result;
+      document.getElementById(`field-${target}`).value = result.value;
+    } else {
+      request.message = result?.ambiguous
+        ? 'Найдено несколько совпадений. Уточните данные.'
+        : 'Каталог не нашёл точного совпадения.';
+    }
+  } catch {
+    request.message = 'Каталог недоступен.';
+  } finally {
+    request.loading = false;
+    if (state.pending === pending && pending.lookup === request) refreshLookupPanel(pending);
+  }
 }
 
 function renderCategory() {
@@ -176,7 +283,7 @@ function renderCategory() {
       <h2>${escapeHtml(state.category)}</h2>
     </div>
     ${content}
-    <button class="fab" data-action="add" aria-label="${CONTEXT.texts.add}" title="${CONTEXT.texts.add}">+</button>`;
+    ${renderAddButton()}`;
 }
 
 function renderDetail() {
@@ -185,18 +292,34 @@ function renderDetail() {
   const fields = (CONTEXT.categories[item.category] || []).map(field => `
     <div class="field"><b>${escapeHtml(field)}</b><span>${escapeHtml(item.fields[field] || '—')}</span></div>`
   ).join('');
+  detailImageUrl = item.original ? URL.createObjectURL(item.original) : null;
   app.innerHTML = `
     <div class="topbar">
       <button class="round-btn" data-action="open-category" data-category="${escapeHtml(item.category)}" aria-label="Назад">←</button>
       <h2>${escapeHtml(item.fields['Название'] || item.category)}</h2>
     </div>
     <span class="tag">${escapeHtml(item.category)}</span>
-    <img class="detail-img" src="${item.image}" alt="Оригинальный скриншот">
-    <div class="field"><b>Категория</b><span>${escapeHtml(item.category)}</span></div>
-    ${fields}`;
+    <div class="finding-layout">
+      <img class="detail-img" src="${detailImageUrl || item.image}" alt="Скриншот">
+      <div>
+        <div class="field"><b>Категория</b><span>${escapeHtml(item.category)}</span></div>
+        ${fields}
+        ${item.source ? lookupSource(item.source) : detailSearchLink(item)}
+      </div>
+    </div>`;
+}
+
+function detailSearchLink(item) {
+  const target = LOOKUP_FIELDS[item.category];
+  if (!target || item.fields[target] || !item.fields['Название']) return '';
+  return `<p class="hint">${lookupLink(`Найти в интернете: ${LOOKUP_HINTS[item.category]}`, lookupSearchLink(item.category, item.fields))}</p>`;
 }
 
 function render() {
+  if (detailImageUrl) {
+    URL.revokeObjectURL(detailImageUrl);
+    detailImageUrl = null;
+  }
   if (state.screen === 'check') renderCheck();
   else if (state.screen === 'category') renderCategory();
   else if (state.screen === 'detail') renderDetail();
@@ -215,20 +338,49 @@ function pickCategory(name) {
   const p = state.pending;
   if (!p) return;
   const oldFields = collectFields();
+  if (p.category === name) return;
   p.category = name;
+  p.lookup = null;
   const fields = CONTEXT.categories[name] || [];
-  p.fields = {};
-  fields.forEach(f => { p.fields[f] = oldFields[f] || ''; });
+  p.fields = extractScreenshotFields(name, p.ocr);
+  fields.forEach(field => {
+    if (Object.hasOwn(oldFields, field)) p.fields[field] = oldFields[field];
+  });
   renderCheck();
+  void findOnline();
 }
 
-app.addEventListener('click', event => {
+app.addEventListener('input', event => {
+  const p = state.pending;
+  const field = event.target.dataset.field;
+  if (!p || !field || !LOOKUP_FIELDS[p.category]) return;
+  const current = collectFields();
+  const target = LOOKUP_FIELDS[p.category];
+  if (p.lookup && (lookupKey(p.category, current) !== p.lookup.key || field === target)) {
+    if (field !== target && p.lookup.result && current[target] === p.lookup.result.value) {
+      document.getElementById(`field-${target}`).value = '';
+    }
+    p.lookup = null;
+  }
+  refreshLookupPanel(p);
+});
+
+app.addEventListener('click', async event => {
   const btn = event.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
 
   if (action === 'add') fileInput.click();
-  else if (action === 'home') { state.screen = 'home'; render(); }
+  else if (action === 'home') {
+    state.pending = null;
+    state.screen = 'home';
+    render();
+  }
+  else if (action === 'manual') {
+    state.pending.analyzing = false;
+    renderCheck();
+  }
+  else if (action === 'lookup') await findOnline();
   else if (action === 'pick-category') pickCategory(btn.dataset.category);
   else if (action === 'open-category') {
     state.category = btn.dataset.category;
@@ -242,45 +394,103 @@ app.addEventListener('click', event => {
   }
   else if (action === 'save') {
     const p = state.pending;
-    if (!p || p.analyzing) return;
+    if (!p || p.analyzing || !p.category || p.saving) return;
+    const fields = collectFields();
+    const source = p.lookup?.result;
     const entry = {
-      id: String(Date.now()),
+      id: p.id,
       category: p.category,
       image: p.image,
-      fields: collectFields(),
+      original: p.original,
+      fields,
+      source: source && p.lookup.key === lookupKey(p.category, fields) &&
+        fields[LOOKUP_FIELDS[p.category]] === source.value ? source : null,
       createdAt: new Date().toISOString()
     };
+    p.saving = true;
+    btn.disabled = true;
     try {
-      const items = loadFindings();
-      items.push(entry);
-      saveFindings(items);
+      await storeFinding(entry);
+      storedFindings.set(entry.id, entry);
     } catch (err) {
+      if (err.name === 'ConstraintError') {
+        const existing = await readStoredFinding(entry.id).catch(() => null);
+        if (existing) {
+          if (state.pending === p) openExistingScreenshot(existing);
+          return;
+        }
+      }
+      p.saving = false;
+      if (state.pending === p) btn.disabled = false;
       toast('Не удалось сохранить находку: ' + err.message);
       return;
     }
-    state.pending = null;
-    state.category = entry.category;
-    state.screen = 'category';
-    render();
+    if (state.pending === p) {
+      state.pending = null;
+      state.category = entry.category;
+      state.screen = 'category';
+    }
+    if (state.screen === 'home' || state.screen === 'category') render();
     toast('Находка добавлена в коллекцию');
   }
 });
 
+let uploadVersion = 0;
 fileInput.addEventListener('change', async () => {
   const file = fileInput.files && fileInput.files[0];
   fileInput.value = '';
   if (!file) return;
+  const version = ++uploadVersion;
   try {
+    if (!file.size) throw new Error('Файл пуст');
+    const id = await screenshotId(file);
+    const existing = await findExistingScreenshot(id, file).catch(error => {
+      console.warn('Не удалось проверить повторную загрузку', error);
+      return null;
+    });
+    if (version !== uploadVersion) return;
+    if (existing) {
+      openExistingScreenshot(existing);
+      return;
+    }
     const image = await downscale(file);
-    state.pending = { image, category: CATEGORY_NAMES[0], fields: {}, analyzing: true };
+    if (version !== uploadVersion) return;
+    const pending = {
+      id,
+      image,
+      original: file,
+      category: null,
+      suggestedCategory: null,
+      ocr: {text: '', lines: []},
+      lookup: null,
+      fields: {},
+      analyzing: true,
+      saving: false
+    };
+    state.pending = pending;
     state.screen = 'check';
     render();
-    setTimeout(() => {
-      if (state.pending) { state.pending.analyzing = false; renderCheck(); }
-    }, 700);
+    try {
+      const {category, ocr} = await recognizeScreenshot(file, image);
+      if (state.pending !== pending || !pending.analyzing) return;
+      pending.suggestedCategory = category;
+      pending.category = category;
+      pending.ocr = ocr;
+      pending.fields = extractScreenshotFields(category, ocr);
+    } finally {
+      if (state.pending === pending && pending.analyzing) {
+        pending.analyzing = false;
+        renderCheck();
+        void findOnline();
+      }
+    }
   } catch (err) {
-    toast('Не удалось загрузить изображение: ' + err.message);
+    if (version === uploadVersion) toast('Не удалось загрузить изображение: ' + err.message);
   }
 });
 
 render();
+const initialFindings = readStoredFindings().then(items => {
+  for (const item of items) storedFindings.set(item.id, item);
+  if (state.screen === 'home' || state.screen === 'category') render();
+}).catch(error => console.warn('Не удалось открыть сохранённые находки', error));

@@ -153,11 +153,13 @@ body {
 
 .topbar h2 {
   margin: 0;
+  max-width: calc(100% - 88px);
   font-family: var(--font-bold);
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
   text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .round-btn {
@@ -184,25 +186,33 @@ body {
   position: fixed;
   right: max(16px, calc(50% - 252px));
   bottom: 24px;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
+  min-height: 56px;
+  padding: 0 18px;
+  border-radius: 999px;
   border: 0;
   background: var(--accent);
   color: #fff;
   font-family: var(--font-bold);
-  font-size: 30px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 700;
   line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   box-shadow: 0 6px 18px rgba(197, 69, 22, 0.3);
   cursor: pointer;
   z-index: 10;
 }
 
+.fab-icon { font-size: 24px; font-weight: 600; }
 .fab:hover { background: var(--accent-dark); }
+
+.benefit {
+  margin: 4px 4px 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
 
 .hint {
   margin: 4px 4px 14px;
@@ -428,4 +438,24 @@ input[type="text"]::placeholder { color: #9a9a9a; }
   font-size: 12px;
   white-space: nowrap;
   z-index: 20;
+}
+
+@media (min-width: 760px) {
+  #app:has(.finding-layout) {
+    max-width: 920px;
+    padding-inline: 24px;
+  }
+
+  .finding-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 28px;
+  }
+
+  .finding-layout > img {
+    max-height: 540px;
+    object-fit: contain;
+    background: var(--surface);
+  }
 }
