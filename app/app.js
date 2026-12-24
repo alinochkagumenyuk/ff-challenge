@@ -26,7 +26,9 @@ const CONTEXT = {
 const LEGACY_STORAGE_KEY = 'ff_challenge_findings_v1';
 const CATEGORY_NAMES = Object.keys(CONTEXT.categories);
 const storedFindings = new Map();
+const findingPlural = new Intl.PluralRules('ru');
 let detailImageUrl;
+let detailOriginalUrl;
 
 const state = {
   screen: 'home',
@@ -67,28 +69,6 @@ function escapeHtml(value) {
   })[ch]);
 }
 
-function downscale(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Не удалось открыть изображение'));
-      img.onload = () => {
-        const max = 1000;
-        const scale = Math.min(1, max / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.72));
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
 async function screenshotId(file) {
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -125,20 +105,24 @@ function metaLine(item) {
 
 function renderHome() {
   const items = loadFindings();
-  const counts = {};
-  CATEGORY_NAMES.forEach(name => { counts[name] = 0; });
-  items.forEach(item => { if (counts[item.category] !== undefined) counts[item.category] += 1; });
-
   const ratios = ['3 / 4', '1 / 1', '2 / 3', '4 / 5', '3 / 5', '5 / 6', '1 / 1'];
   const offsets = [0, 26, 8, 34, 0, 18, 10];
-  const covers = CATEGORY_NAMES.map((name, i) => `
-    <button class="board" style="margin-top:${offsets[i]}px" data-action="open-category" data-category="${escapeHtml(name)}">
-      <span class="board-art art-${name}" style="aspect-ratio:${ratios[i]}"></span>
+  const covers = CATEGORY_NAMES.map((name, i) => {
+    const findings = items.filter(item => item.category === name);
+    const cover = findings.at(-1)?.image;
+    const count = findings.length;
+    const noun = {one: 'находка', few: 'находки', many: 'находок'}[findingPlural.select(count)] || 'находок';
+    return `
+    <button class="board${count ? ' board-filled' : ''}" style="margin-top:${offsets[i]}px" data-action="open-category" data-category="${escapeHtml(name)}">
+      <span class="board-art art-${name}" style="aspect-ratio:${ratios[i]}">
+        ${cover ? `<img src="${escapeHtml(cover)}" alt="">` : ''}
+      </span>
       <span class="board-caption">
         <span class="board-title">${escapeHtml(name)}</span>
-        <span class="board-count">${counts[name]} находок</span>
+        <span class="board-count">${count} ${noun}</span>
       </span>
-    </button>`).join('');
+    </button>`;
+  }).join('');
 
   app.innerHTML = `
     <div class="topbar">
@@ -163,6 +147,24 @@ function renderAddButton() {
   </button>`;
 }
 
+function renderCrop() {
+  const pending = state.pending;
+  app.innerHTML = `
+    <div class="topbar">
+      <button class="round-btn" data-action="cancel-finding" aria-label="Назад">←</button>
+      <h2>Обрезать скриншот</h2>
+    </div>
+    <p class="hint crop-hint">Потяни за углы рамки, чтобы оставить нужную область.</p>
+    ${renderCropEditor(pending.image)}
+    <div class="crop-actions">
+      <button class="save-btn" data-action="apply-crop">Применить обрезку</button>
+      <button class="pill-btn" data-action="skip-crop">Без обрезки</button>
+      <button class="pill-btn crop-reset" type="button">Сбросить рамку</button>
+    </div>`;
+  bindCropEditor(app.querySelector('.crop-stage'), pending.crop,
+    app.querySelector('[data-action=apply-crop]'), app.querySelector('.crop-reset'));
+}
+
 function renderCheck() {
   const p = state.pending;
   const fields = CONTEXT.categories[p.category] || [];
@@ -182,7 +184,7 @@ function renderCheck() {
 
   app.innerHTML = `
     <div class="topbar">
-      <button class="round-btn" data-action="home" aria-label="Назад">←</button>
+      <button class="round-btn" data-action="cancel-finding" aria-label="Назад">←</button>
       <h2>${CONTEXT.texts.check}</h2>
     </div>
     <div class="finding-layout">
@@ -194,7 +196,7 @@ function renderCheck() {
         ${fieldInputs}
         <div class="lookup-panel">${lookupPanel(p, p.fields)}</div>
         <button class="save-btn" data-action="save" ${p.analyzing || !p.category || p.saving ? 'disabled' : ''}>${CONTEXT.texts.save}</button>
-        <div class="actions"><button class="pill-btn" data-action="home">Отмена</button></div>
+        <div class="actions"><button class="pill-btn" data-action="cancel-finding">Отмена</button></div>
       </div>
     </div>`;
 }
@@ -292,7 +294,9 @@ function renderDetail() {
   const fields = (CONTEXT.categories[item.category] || []).map(field => `
     <div class="field"><b>${escapeHtml(field)}</b><span>${escapeHtml(item.fields[field] || '—')}</span></div>`
   ).join('');
-  detailImageUrl = item.original ? URL.createObjectURL(item.original) : null;
+  const displayImage = item.cropped || item.original;
+  detailImageUrl = displayImage ? URL.createObjectURL(displayImage) : null;
+  detailOriginalUrl = item.cropped && item.original ? URL.createObjectURL(item.original) : null;
   app.innerHTML = `
     <div class="topbar">
       <button class="round-btn" data-action="open-category" data-category="${escapeHtml(item.category)}" aria-label="Назад">←</button>
@@ -305,6 +309,8 @@ function renderDetail() {
         <div class="field"><b>Категория</b><span>${escapeHtml(item.category)}</span></div>
         ${fields}
         ${item.source ? lookupSource(item.source) : detailSearchLink(item)}
+        ${detailOriginalUrl ? `<p class="hint"><a href="${detailOriginalUrl}" target="_blank" rel="noopener">Открыть исходный скриншот</a></p>` : ''}
+        ${item.original ? '<button class="pill-btn review-again" data-action="review-again">Распознать заново</button>' : ''}
       </div>
     </div>`;
 }
@@ -320,7 +326,12 @@ function render() {
     URL.revokeObjectURL(detailImageUrl);
     detailImageUrl = null;
   }
-  if (state.screen === 'check') renderCheck();
+  if (detailOriginalUrl) {
+    URL.revokeObjectURL(detailOriginalUrl);
+    detailOriginalUrl = null;
+  }
+  if (state.screen === 'crop') renderCrop();
+  else if (state.screen === 'check') renderCheck();
   else if (state.screen === 'category') renderCategory();
   else if (state.screen === 'detail') renderDetail();
   else renderHome();
@@ -371,6 +382,28 @@ app.addEventListener('click', async event => {
   const action = btn.dataset.action;
 
   if (action === 'add') fileInput.click();
+  else if (action === 'cancel-finding') {
+    state.screen = state.pending.returnTo;
+    state.pending = null;
+    render();
+  }
+  else if (action === 'apply-crop' || action === 'skip-crop') {
+    await analyzePendingScreenshot(action === 'apply-crop');
+  }
+  else if (action === 'review-again') {
+    const item = loadFindings().find(finding => finding.id === state.selectedId);
+    if (!item?.original) return;
+    btn.disabled = true;
+    try {
+      const decoded = await openScreenshot(item.original);
+      if (state.screen === 'detail' && state.selectedId === item.id) {
+        startCrop(item.id, item.original, decoded, item);
+      }
+    } catch (error) {
+      btn.disabled = false;
+      toast(`Не удалось открыть скриншот: ${error.message}`);
+    }
+  }
   else if (action === 'home') {
     state.pending = null;
     state.screen = 'home';
@@ -402,15 +435,16 @@ app.addEventListener('click', async event => {
       category: p.category,
       image: p.image,
       original: p.original,
+      cropped: p.cropped,
       fields,
       source: source && p.lookup.key === lookupKey(p.category, fields) &&
         fields[LOOKUP_FIELDS[p.category]] === source.value ? source : null,
-      createdAt: new Date().toISOString()
+      createdAt: p.existing?.createdAt || new Date().toISOString()
     };
     p.saving = true;
     btn.disabled = true;
     try {
-      await storeFinding(entry);
+      await storeFinding(entry, Boolean(p.existing));
       storedFindings.set(entry.id, entry);
     } catch (err) {
       if (err.name === 'ConstraintError') {
@@ -431,9 +465,63 @@ app.addEventListener('click', async event => {
       state.screen = 'category';
     }
     if (state.screen === 'home' || state.screen === 'category') render();
-    toast('Находка добавлена в коллекцию');
+    toast(p.existing ? 'Находка обновлена' : 'Находка добавлена в коллекцию');
   }
 });
+
+function startCrop(id, file, decoded, existing = null) {
+  state.pending = {
+    id,
+    image: screenshotCanvas(decoded).toDataURL('image/jpeg', 0.82),
+    original: file,
+    decoded,
+    crop: [...FULL_CROP],
+    returnTo: state.screen,
+    existing,
+    category: null,
+    suggestedCategory: null,
+    ocr: {text: '', lines: []},
+    lookup: null,
+    fields: {},
+    analyzing: false,
+    saving: false
+  };
+  state.screen = 'crop';
+  render();
+  window.scrollTo(0, 0);
+}
+
+async function analyzePendingScreenshot(applyCrop) {
+  const pending = state.pending;
+  if (pending.preparing) return;
+  pending.preparing = true;
+  try {
+    const crop = [...pending.crop];
+    if (applyCrop) pending.cropped = await croppedScreenshot(pending.decoded, crop);
+    if (state.pending !== pending) return;
+    if (pending.cropped) pending.image = screenshotCanvas(pending.decoded, crop).toDataURL('image/jpeg', 0.82);
+    pending.decoded = null;
+    pending.analyzing = true;
+    state.screen = 'check';
+    render();
+    window.scrollTo(0, 0);
+    const {category, ocr} = await recognizeScreenshot(pending.cropped || pending.original, pending.image);
+    if (state.pending !== pending || !pending.analyzing) return;
+    pending.suggestedCategory = category;
+    pending.category = category;
+    pending.ocr = ocr;
+    pending.fields = extractScreenshotFields(category, ocr);
+  } catch (error) {
+    if (state.pending === pending) toast(`Не удалось обработать скриншот: ${error.message}`);
+  } finally {
+    pending.preparing = false;
+    if (state.pending === pending && pending.analyzing) {
+      pending.analyzing = false;
+      renderCheck();
+      void findOnline();
+    }
+  }
+}
 
 let uploadVersion = 0;
 fileInput.addEventListener('change', async () => {
@@ -453,37 +541,9 @@ fileInput.addEventListener('change', async () => {
       openExistingScreenshot(existing);
       return;
     }
-    const image = await downscale(file);
+    const decoded = await openScreenshot(file);
     if (version !== uploadVersion) return;
-    const pending = {
-      id,
-      image,
-      original: file,
-      category: null,
-      suggestedCategory: null,
-      ocr: {text: '', lines: []},
-      lookup: null,
-      fields: {},
-      analyzing: true,
-      saving: false
-    };
-    state.pending = pending;
-    state.screen = 'check';
-    render();
-    try {
-      const {category, ocr} = await recognizeScreenshot(file, image);
-      if (state.pending !== pending || !pending.analyzing) return;
-      pending.suggestedCategory = category;
-      pending.category = category;
-      pending.ocr = ocr;
-      pending.fields = extractScreenshotFields(category, ocr);
-    } finally {
-      if (state.pending === pending && pending.analyzing) {
-        pending.analyzing = false;
-        renderCheck();
-        void findOnline();
-      }
-    }
+    startCrop(id, file, decoded);
   } catch (err) {
     if (version === uploadVersion) toast('Не удалось загрузить изображение: ' + err.message);
   }

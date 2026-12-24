@@ -36,12 +36,14 @@ async function readStoredFinding(id) {
   });
 }
 
-async function storeFinding(finding) {
+async function storeFinding(finding, replace = false) {
   const database = await openFindingsDatabase();
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(FINDINGS_STORE, 'readwrite');
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(transaction.error || new Error('Запись прервана'));
-    transaction.objectStore(FINDINGS_STORE).add(finding);
+    const store = transaction.objectStore(FINDINGS_STORE);
+    if (replace) store.put(finding);
+    else store.add(finding);
   });
 }
